@@ -108,8 +108,10 @@ type Options struct {
 	// WebSearchBackend selects the search backend: "ddgs" (DuckDuckGo, no key),
 	// "brave-free" (Brave Search API), "tavily" (Tavily Search API),
 	// "keenable" (Keenable Search; keyless, or keyed via KeenableSearchAPIKey),
-	// or "deepseek" (DeepSeek's server-side search). Empty defaults to "ddgs".
-	// Keenable is opt-in only — it is never selected by an empty backend.
+	// "deepseek" (DeepSeek server-side search, one model call per query), or
+	// "deepseek-api" (DeepSeek's standalone /v1/tools/search HTTP API). Empty
+	// defaults to "ddgs". Keenable is opt-in only —never selected by an empty
+	// backend.
 	WebSearchBackend string
 	// BraveSearchAPIKey authenticates the "brave-free" backend. Required only when
 	// WebSearchBackend == "brave-free".
@@ -125,11 +127,12 @@ type Options struct {
 	// path). Empty defaults to "Norma" in the tool. Only used when
 	// WebSearchBackend == "keenable".
 	KeenableSearchTitle string
-	// DeepSeekSearch* configure the "deepseek" backend, which has no search API
-	// of its own: it spends one call on DeepSeek's Anthropic-format messages
-	// endpoint per search (the web_search_20250305 server tool). BaseURL must be
-	// the Anthropic-format root — DeepSeek's OpenAI-format endpoint rejects
-	// server tools. All three are required when WebSearchBackend == "deepseek".
+	// DeepSeekSearch* configure the two DeepSeek backends. "deepseek" has no
+	// search API of its own: it spends one call on DeepSeek's Anthropic-format
+	// messages endpoint per search (the web_search_20250305 server tool), so
+	// BaseURL (Anthropic-format root), APIKey and Model are all required.
+	// "deepseek-api" uses the standalone /v1/tools/search endpoint and needs
+	// only APIKey; BaseURL and Model are ignored.
 	DeepSeekSearchBaseURL string
 	DeepSeekSearchAPIKey  string
 	DeepSeekSearchModel   string

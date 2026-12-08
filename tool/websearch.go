@@ -1,3 +1,6 @@
+// Modified 2026-12-08 by HummingBirdSec: added the "deepseek-api" web-search
+// backend (DeepSeek's standalone POST /v1/tools/search endpoint).
+
 package tool
 
 import (
@@ -36,8 +39,11 @@ type WebSearchConfig struct {
 	// Backend chooses the provider: "ddgs" (DuckDuckGo scrape, no key),
 	// "brave-free" (Brave Search API, needs BraveAPIKey), "tavily" (Tavily
 	// Search API, needs TavilyAPIKey), "keenable" (Keenable Search; keyless
-	// public endpoint, or keyed via KeenableAPIKey), or "deepseek" (DeepSeek's
-	// server-side web search, needs DeepSeek*). Empty defaults to "ddgs".
+	// public endpoint, or keyed via KeenableAPIKey), "deepseek" (DeepSeek's
+	// server-side web search: one model call per query, needs DeepSeekBaseURL/
+	// DeepSeekAPIKey/DeepSeekModel), or "deepseek-api" (DeepSeek's standalone
+	// /v1/tools/search API: a plain HTTP call, needs only DeepSeekAPIKey).
+	// Empty defaults to "ddgs".
 	Backend string
 	// BraveAPIKey authenticates the "brave-free" backend. Required (and only
 	// used) when Backend == "brave-free".
@@ -53,6 +59,7 @@ type WebSearchConfig struct {
 	// KeenableTitle is sent as X-Keenable-Title. Empty defaults to "Norma".
 	// Required by the keyless public endpoint; also sent on the keyed path.
 	KeenableTitle string
+	// ** Old annotation **
 	// DeepSeekBaseURL / DeepSeekAPIKey / DeepSeekModel configure the "deepseek"
 	// backend. That backend does NOT call a search API — DeepSeek has none.
 	// Search there only exists inside its Anthropic-compatible messages endpoint
@@ -60,6 +67,10 @@ type WebSearchConfig struct {
 	// call per search. BaseURL must be the Anthropic-format root (the provider
 	// appends /v1/messages); the OpenAI-format endpoint rejects server tools
 	// outright ("unknown variant, expected `function`").
+	//
+	// ** New supplementary notes **
+	// The "deepseek-api" backend uses DeepSeekAPIKey only; DeepSeekBaseURL and
+	// DeepSeekModel are ignored there (the endpoint is fixed).
 	DeepSeekBaseURL string
 	DeepSeekAPIKey  string
 	DeepSeekModel   string
@@ -161,8 +172,14 @@ func newSearchProvider(cfg WebSearchConfig) (searchProvider, error) {
 			return nil, fmt.Errorf("web_search: backend %q requires a model name", backend)
 		}
 		return &deepseekProvider{apiKey: key, model: model, client: client, endpoint: deepseekMessagesURL(base)}, nil
+	case "deepseek-api":
+		key := strings.TrimSpace(cfg.DeepSeekAPIKey)
+		if key == "" {
+			return nil, fmt.Errorf("web_search: backend %q requires a DeepSeek API key", backend)
+		}
+		return &deepseekAPIProvider{apiKey: key, client: client, endpoint: deepseekSearchEndpoint}, nil
 	default:
-		return nil, fmt.Errorf("web_search: unknown backend %q (want \"ddgs\", \"brave-free\", \"tavily\", \"keenable\", or \"deepseek\")", backend)
+		return nil, fmt.Errorf("web_search: unknown backend %q (want \"ddgs\", \"brave-free\", \"tavily\", \"keenable\", \"deepseek\", or \"deepseek-api\")", backend)
 	}
 }
 
@@ -713,6 +730,102 @@ func parseDeepSeekStream(r io.Reader, limit int) ([]SearchResult, error) {
 	// Only surface a tool-side failure when it cost us every result.
 	if len(out) == 0 && toolErr != "" {
 		return nil, fmt.Errorf("DeepSeek web search failed: %s", toolErr)
+	}
+	return out, nil
+}
+
+// ─── DeepSeek Search API (deepseek-api) ─────────────────────────────────────
+// DeepSeek's standalone search API (POST /v1/tools/search). Unlike the
+// "deepseek" backend above this is a plain HTTP call: no model inference, the
+// caller's query is used verbatim, and ranked metadata comes straight back.
+//
+// need_content is deliberately false. The tool contract is metadata-only
+// (SearchResult has no content field), and full page bodies belong to WebFetch;
+// pulling them here would also spend the context budget on raw boilerplate.
+const deepseekSearchEndpoint = "https://api.deepseek.com/v1/tools/search"
+
+type deepseekAPIProvider struct {
+	apiKey   string
+	client   *http.Client
+	endpoint string
+}
+
+func (p *deepseekAPIProvider) Name() string { return "deepseek-api" }
+func (p *deepseekAPIProvider) Search(ctx context.Context, query string, limit int) ([]SearchResult, error) {
+	// The API accepts count 1–50.The runner clamps to 20, but WebSearchProbe
+	// can pass anything, so clamp again here.
+	count := limit
+	if count < 1 {
+		count = 1
+	}
+	if count > 50 {
+		count = 50
+	}
+	body, err := json.Marshal(map[string]any{
+		"query":        query,
+		"count":        count,
+		"need_content": false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	// Unlike the model-call backend, this endpoint authenticates with a Bearer
+	// token, not x-api-key.
+	req.Header.Set("Authorization", "Bearer "+p.apiKey)
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+			return nil, fmt.Errorf("DeepSeek Search rate limited (HTTP 429), Retry-After: %s", ra)
+		}
+		return nil, fmt.Errorf("DeepSeek Search rate limited (HTTP 429)")
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("DeepSeek Search returned HTTP %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(raw)), 300))
+	}
+	var payload struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Snippet string `json:"snippet"`
+			Summary string `json:"summary"`
+		} `json:"results"`
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("could not parse DeepSeek Search response: %w", err)
+	}
+	var out []SearchResult
+	for _, r := range payload.Results {
+		if r.URL == "" {
+			continue
+		}
+		if len(out) >= limit {
+			break
+		}
+		// summary is the long, model-oriented blurb (600–800chars); snippet is
+		// the short, UI-oriented one. Prefer the former, fall back to the latter.
+		desc := strings.TrimSpace(r.Summary)
+		if desc == "" {
+			desc = strings.TrimSpace(r.Snippet)
+		}
+		out = append(out, SearchResult{
+			Title:       strings.TrimSpace(r.Title),
+			URL:         r.URL,
+			Description: desc,
+			Position:    len(out) + 1,
+		})
 	}
 	return out, nil
 }

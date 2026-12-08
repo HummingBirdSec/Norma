@@ -1,8 +1,14 @@
+// Modified 2026-12-08 by HummingBirdSec: added TestDeepSeekAPISearch for the
+// "deepseek-api" web-search backend.
+
 package tool
 
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,5 +161,43 @@ func TestSchemaValidation(t *testing.T) {
 	raw, _ = json.Marshal(map[string]any{"file_path": 123})
 	if err := ValidateInput(NewRead().InputSchema(), raw); err == nil {
 		t.Fatal("expected type error")
+	}
+}
+
+func TestDeepSeekAPISearch(t *testing.T) {
+	var (
+		gotAuth string
+		gotBody string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[`+
+			`{"title":"T1","url":"https://a.example/1","snippet":"short","summary":"long summary"},`+
+			`{"title":"","url":"https://b.example/2"}]}`)
+	}))
+	defer srv.Close()
+
+	p := &deepseekAPIProvider{apiKey: "k", client: srv.Client(), endpoint: srv.URL}
+	got, err := p.Search(context.Background(), "golang", 5)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if gotAuth != "Bearer k" {
+		t.Errorf("Authorization = %q, want Bearer k", gotAuth)
+	}
+	if !strings.Contains(gotBody, `"query":"golang"`) || !strings.Contains(gotBody, `"need_content":false`) {
+		t.Errorf("request body = %s", gotBody)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 results, got %d: %+v", len(got), got)
+	}
+	if got[0].Description != "long summary" {
+		t.Errorf("summary should win over snippet, got %q", got[0].Description)
+	}
+	if got[0].Position != 1 || got[1].Position != 2 {
+		t.Errorf("positions = %d,%d, want 1,2", got[0].Position, got[1].Position)
 	}
 }
