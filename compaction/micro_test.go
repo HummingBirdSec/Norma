@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/HummingBirdSec/Norma/llm"
 )
 
 func manyReadPairs(n int) []llm.Message {

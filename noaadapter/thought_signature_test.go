@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/noa"
+	"github.com/HummingBirdSec/Norma/llm"
+	"github.com/HummingBirdSec/Norma/noa"
 )
 
 // Compression may rewrite a tool call's arguments. Gemini's thought_signature

@@ -1,4 +1,11 @@
-module github.com/Autumn-27/norma
+// Norma is a modified redistribution of github.com/Autumn-27/norma.
+//
+// Original work: Autumn-27 (https://github.com/Autumn-27/norma)
+// Licensed under the Apache License, Version 2.0.
+//
+// Modifications: HummingBirdSec
+// Licensed under the Apache License, Version 2.0.
+module github.com/HummingBirdSec/Norma
 
 go 1.26.3
 
